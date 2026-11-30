@@ -10,6 +10,7 @@ use cc6502::{
 };
 use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 
 mod assembly;
 mod bank;
@@ -19,6 +20,28 @@ mod consts;
 mod functions;
 pub(crate) mod header;
 mod variables;
+
+/// What kind of binary the builder lays out.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BuildTarget {
+    /// Cartridge image: encrypted boot loader, secondary loader, bank directory, banks.
+    Cartridge,
+    /// BLL executable: one contiguous image that runs from `load_address`.
+    Bll { load_address: u16 },
+}
+
+// build_cartridge is handed to cc6502::compile as a callback with a fixed
+// signature, so the target is passed in through this instead of a parameter.
+static BUILD_TARGET: OnceLock<BuildTarget> = OnceLock::new();
+
+/// Call once from main before `compile`. Defaults to `Cartridge` if never set.
+pub(crate) fn set_build_target(target: BuildTarget) {
+    let _ = BUILD_TARGET.set(target);
+}
+
+fn build_target() -> BuildTarget {
+    BUILD_TARGET.get().copied().unwrap_or(BuildTarget::Cartridge)
+}
 
 pub fn build_cartridge(
     compiler_state: &CompilerState,
@@ -72,10 +95,29 @@ fn create_source_file(
     let zp_len = write_zeropage(&mut gstate, compiler_state)?;
     assert!(zp_len <= 0xFF, "Zeropage variables total size is {zp_len} bytes, which exceeds the 255 bytes limit");
     write_code_header(&mut gstate, compiler_state);
-    write_boot_loader(&mut gstate)?;
-    write_bank_directory(&mut gstate, banks_dest)?;
-    for (i, dest) in banks_dest.iter().enumerate() {
-        bank::write_bank(&mut gstate, compiler_state, args, i as u32, *dest)?;
+
+    match build_target() {
+        BuildTarget::Cartridge => {
+            write_boot_loader(&mut gstate)?;
+            write_bank_directory(&mut gstate, banks_dest)?;
+            for (i, dest) in banks_dest.iter().enumerate() {
+                bank::write_bank(&mut gstate, compiler_state, args, i as u32, *dest)?;
+            }
+        }
+        BuildTarget::Bll { load_address } => {
+            // A BLL file is loaded into RAM in one piece, so there is no
+            // directory to load further banks from.
+            if banks_dest.len() > 1 {
+                Err(std::io::Error::other(format!(
+                    "BLL output supports a single bank, but the program uses {} banks",
+                    banks_dest.len()
+                )))?;
+            }
+            // No boot loader or directory: bank 0 starts at the load address
+            // and main is written first, so the BLL loader jumps straight into it.
+            gstate.write("ROM_ADDR set 0\n")?;
+            bank::write_bank(&mut gstate, compiler_state, args, 0, load_address)?;
+        }
     }
     Ok(())
 }
