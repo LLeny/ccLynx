@@ -92,6 +92,34 @@ pub(crate) struct CliArgs {
     /// Keep intermediate assembly file
     #[arg(long, default_value = "false")]
     pub keep_asm: bool,
+
+    /// Output header format: lnx (cartridge image) or bll (RAM-loadable .o)
+    #[arg(long, value_enum, default_value_t = HeaderArg::Lnx)]
+    pub header: HeaderArg,
+
+    /// BLL load address, defaults to $0400
+    #[arg(long = "load-address", value_parser = parse_u16_addr)]
+    pub load_address: Option<u16>,
+}
+
+#[derive(Copy, Clone, Debug, ValueEnum)]
+pub(crate) enum HeaderArg {
+    Lnx,
+    Bll,
+}
+
+/// Parses an address given as hex (`0x0400`, `$0400`) or decimal (`1024`).
+fn parse_u16_addr(s: &str) -> Result<u16, String> {
+    let s = s.trim();
+    let (digits, radix) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (h, 16)
+    } else if let Some(h) = s.strip_prefix('$') {
+        (h, 16)
+    } else {
+        (s, 10)
+    };
+    u16::from_str_radix(digits, radix)
+        .map_err(|e| format!("invalid address '{s}': {e} (expected 0..=$FFFF)"))
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]
@@ -137,6 +165,18 @@ impl CliArgs {
 
         argv.push("-D".to_string());
         argv.push(format!("DBLOCKSIZE={}", self.block_size));
+
+        // Let the source/startup code know it is being built as a BLL executable
+        if let HeaderArg::Bll = self.header {
+            argv.push("-D".to_string());
+            argv.push("BLL=1".to_string());
+            argv.push("-D".to_string());
+            argv.push(format!(
+                "LOADADDR={}",
+                self.load_address
+                    .unwrap_or(crate::builder::header::BllHeader::DEFAULT_LOAD_ADDRESS)
+            ));
+        }
 
         argv.push("-O".to_string());
         argv.push(self.optimization_level.to_string());
@@ -190,6 +230,15 @@ impl From<CartRotationArg> for crate::builder::header::CartRotation {
             CartRotationArg::None => crate::builder::header::CartRotation::None,
             CartRotationArg::Left => crate::builder::header::CartRotation::Left,
             CartRotationArg::Right => crate::builder::header::CartRotation::Right,
+        }
+    }
+}
+
+impl From<HeaderArg> for crate::builder::header::HeaderKind {
+    fn from(header: HeaderArg) -> Self {
+        match header {
+            HeaderArg::Lnx => crate::builder::header::HeaderKind::Lnx,
+            HeaderArg::Bll => crate::builder::header::HeaderKind::Bll,
         }
     }
 }

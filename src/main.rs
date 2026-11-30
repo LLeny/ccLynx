@@ -10,8 +10,11 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use clap::Parser;
-use builder::build_cartridge;
-use crate::{builder::header::{create_cart_header, prepend_lnx_header}, cli::CliArgs};
+use builder::{build_cartridge, set_build_target, BuildTarget};
+use crate::{
+    builder::header::{create_header, prepend_header, BllHeader, RomHeader},
+    cli::{CliArgs, HeaderArg},
+};
 
 fn main() -> Result<(), std::io::Error> {
     env_logger::init();
@@ -22,6 +25,15 @@ fn main() -> Result<(), std::io::Error> {
         println!("ccLynx v{VERSION} - a subset of C compiler targetting the Atari Lynx console");
         std::process::exit(0);
     }
+
+    set_build_target(match cli_args.header {
+        HeaderArg::Lnx => BuildTarget::Cartridge,
+        HeaderArg::Bll => BuildTarget::Bll {
+            load_address: cli_args
+                .load_address
+                .unwrap_or(BllHeader::DEFAULT_LOAD_ADDRESS),
+        },
+    });
 
     let args = cli_args.to_old_args();
     let reader = BufReader::new(File::open(&args.input)?);
@@ -39,9 +51,11 @@ fn main() -> Result<(), std::io::Error> {
         let _ = std::fs::remove_file(&temp_source);
     }
 
-    let mut header = create_cart_header(&cli_args);
-    header.bank0_block_size = cli_args.block_size as u16; 
-    prepend_lnx_header(dest, &header)?;
+    let mut header = create_header(&cli_args);
+    if let RomHeader::Lnx(cart) = &mut header {
+        cart.bank0_block_size = cli_args.block_size as u16;
+    }
+    prepend_header(dest, &header)?;
 
     Ok(())
 }
